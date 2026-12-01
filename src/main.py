@@ -8,15 +8,16 @@ from filters import passes_title_filter, is_too_old
 from scorer import score_jobs
 
 
+def _is_workday(company):
+    return str(company.get('ATS Type', '')).strip().lower() == 'workday'
+
+
 def _order_companies(companies):
     """Run every non-Workday board first, then the Workday boards, rotated by a
     different amount each day so boards that run out of time get priority on a
     later day instead of being skipped every day."""
-    def is_wd(c):
-        return str(c.get('ATS Type', '')).strip().lower() == 'workday'
-
-    workday = [c for c in companies if is_wd(c)]
-    others = [c for c in companies if not is_wd(c)]
+    workday = [c for c in companies if _is_workday(c)]
+    others = [c for c in companies if not _is_workday(c)]
     if workday:
         shift = (datetime.now(timezone.utc).toordinal() * 12) % len(workday)
         workday = workday[shift:] + workday[:shift]
@@ -33,6 +34,12 @@ def main():
         print('ERROR: ANTHROPIC_API_KEY and GOOGLE_SHEETS_ID must be set')
         sys.exit(1)
 
+    # SCAN_MODE: 'all' (default), 'no_workday', or 'workday_only'
+    scan_mode = os.environ.get('SCAN_MODE', 'all').strip().lower() or 'all'
+    if scan_mode not in ('all', 'no_workday', 'workday_only'):
+        print(f'ERROR: unknown SCAN_MODE "{scan_mode}" (use all, no_workday or workday_only)')
+        sys.exit(1)
+
     client = get_client()
 
     print('Checking Google Sheet setup...')
@@ -40,9 +47,14 @@ def main():
 
     print('Loading config from Google Sheets...')
     companies = _order_companies(load_companies(client, sheets_id))
+    if scan_mode == 'no_workday':
+        companies = [c for c in companies if not _is_workday(c)]
+    elif scan_mode == 'workday_only':
+        companies = [c for c in companies if _is_workday(c)]
     profile   = load_profile(client, sheets_id)
     seen_urls = read_seen_urls(client, sheets_id)
 
+    print(f'  Scan mode: {scan_mode}')
     print(f'  {len(companies)} active companies')
     print(f'  {len(seen_urls)} URLs in dedup cache')
 
