@@ -110,21 +110,14 @@ def fetch_gem(handle: str, company_name: str) -> list:
         })
     return jobs
 
-
 # ---------------------------------------------------------------------------
-# WORKDAY PATCH v2  (replaces v1)
+# WORKDAY PATCH v4  (replaces v3, includes the seniority-gate fix)
 # `import random` must already be at the top of the fetchers file.
-# Delete everything from the v1 patch (FETCH_ERRORS, the _WD_* constants,
-# _wd_throttle, _wd_request, fetch_workday) and paste this block in its place.
-# ---------------------------------------------------------------------------
-
-# ---------------------------------------------------------------------------
-# WORKDAY PATCH v3  (replaces v2)
-# `import random` must already be at the top of the fetchers file.
-# Delete the whole v2 block (FETCH_ERRORS = [] ... end of fetch_workday)
-# and paste this block in its place.
-# New in v3: fetch_workday takes seen_urls and prefilter, and skips the
-# description request for jobs that are already seen or fail the title filter.
+# In fetchers.py, select everything from the line `FETCH_ERRORS = []` down to
+# the last line of fetch_workday (the `return jobs` just above
+# `def fetch_careerpuck`), delete it, and paste this block in its place.
+# Click at the very start of an empty line before pasting so no extra spaces
+# get added in front of the first line.
 # ---------------------------------------------------------------------------
 
 FETCH_ERRORS = []
@@ -132,9 +125,14 @@ FETCH_ERRORS = []
 _WD_MIN_GAP = 3.0
 _WD_COMPANY_GAP = 4.0
 _WD_MAX_RETRIES = 4
-_WD_BUDGET_SECONDS = 20 * 60
+_WD_BUDGET_SECONDS = 30 * 60
 _WD_BREAKER_LIMIT = 4
 _WD_DETAIL_FAIL_LIMIT = 3
+
+# Workday lists newest first and labels each posting ("Posted 30+ Days Ago").
+# Stop paging once two full pages in a row are all "30+". Set to False to scan
+# every posting (slower, and more likely to hit 429s on big boards).
+_WD_STOP_AT_30_PLUS = True
 
 _wd_last_call = 0.0
 _wd_start = None
@@ -226,6 +224,8 @@ def fetch_workday(handle: str, company_name: str, seniority_keywords: list = Non
     offset, limit = 0, 20
     first_total = None
     failed = False
+    stopped_early = False
+    old_pages_in_row = 0
 
     while True:
         try:
@@ -246,11 +246,20 @@ def fetch_workday(handle: str, company_name: str, seniority_keywords: list = Non
         listings.extend(batch)
         if first_total is None:
             first_total = data.get('total', 0) or 0
+
+        if _WD_STOP_AT_30_PLUS:
+            page_all_old = all('30+' in (p.get('postedOn') or '') for p in batch)
+            old_pages_in_row = old_pages_in_row + 1 if page_all_old else 0
+            if old_pages_in_row >= 2:
+                stopped_early = True
+                break
+
         offset += limit
         if offset >= first_total or offset >= 2000:
             break
 
-    print(f'    Workday scanned {len(listings)} of {first_total or 0} postings')
+    note = ' (stopped early: reached postings older than 30 days)' if stopped_early else ''
+    print(f'    Workday scanned {len(listings)} of {first_total or 0} postings{note}')
 
     if failed and not listings:
         _wd_consecutive_failures += 1
@@ -260,16 +269,16 @@ def fetch_workday(handle: str, company_name: str, seniority_keywords: list = Non
         FETCH_ERRORS.append(f'{company_name}: Workday listing PARTIAL ({len(listings)} of {first_total or 0})')
     _wd_consecutive_failures = 0
 
+    # With a prefilter, the full title filter decides; otherwise fall back to
+    # the simple seniority-keyword gate.
     if prefilter is not None:
-        seniority_matches = list(listings)  # the full title filter runs below
+        seniority_matches = list(listings)
     else:
         seniority_matches = [
             p for p in listings
             if any(term in (p.get('title') or '').lower() for term in terms)
         ]
 
-    # Stage 2: build cheap stubs from the listing and drop anything already
-    # seen or failing the title filter BEFORE spending a request on its page.
     candidates = []
     already_seen = 0
     prefiltered_out = 0
@@ -295,7 +304,7 @@ def fetch_workday(handle: str, company_name: str, seniority_keywords: list = Non
                 continue
         candidates.append((posting, ext_path, job_url))
 
-    print(f'    Seniority matches: {len(seniority_matches)} | already seen: {already_seen} | '
+    print(f'    Postings checked: {len(seniority_matches)} | already seen: {already_seen} | '
           f'failed title filter: {prefiltered_out} | fetching details for: {len(candidates)}')
 
     jobs = []
@@ -310,8 +319,6 @@ def fetch_workday(handle: str, company_name: str, seniority_keywords: list = Non
             info = detail_resp.json().get('jobPostingInfo', {})
             detail_failures = 0
         except Exception:
-            # No description = would be scored blind. Skip so it isn't marked
-            # scored and gets retried on a later run.
             detail_failures += 1
             skipped += 1
             continue
