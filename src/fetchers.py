@@ -111,13 +111,15 @@ def fetch_gem(handle: str, company_name: str) -> list:
     return jobs
 
 # ---------------------------------------------------------------------------
-# WORKDAY PATCH v4  (replaces v3, includes the seniority-gate fix)
+# WORKDAY PATCH v5  (replaces v4)
 # `import random` must already be at the top of the fetchers file.
 # In fetchers.py, select everything from the line `FETCH_ERRORS = []` down to
 # the last line of fetch_workday (the `return jobs` just above
 # `def fetch_careerpuck`), delete it, and paste this block in its place.
 # Click at the very start of an empty line before pasting so no extra spaces
 # get added in front of the first line.
+# New in v5: when Workday blocks several boards in a row, wait and retry
+# instead of giving up for the rest of the run.
 # ---------------------------------------------------------------------------
 
 FETCH_ERRORS = []
@@ -126,17 +128,18 @@ _WD_MIN_GAP = 3.0
 _WD_COMPANY_GAP = 4.0
 _WD_MAX_RETRIES = 4
 _WD_BUDGET_SECONDS = 30 * 60
-_WD_BREAKER_LIMIT = 4
+_WD_BREAKER_LIMIT = 4         # consecutive boards failing on page 1 -> cool down
+_WD_COOLDOWN_SECONDS = 240    # how long to wait before probing again
+_WD_MAX_COOLDOWNS = 3         # per run
 _WD_DETAIL_FAIL_LIMIT = 3
 
-# Workday lists newest first and labels each posting ("Posted 30+ Days Ago").
-# Stop paging once two full pages in a row are all "30+". Set to False to scan
-# every posting (slower, and more likely to hit 429s on big boards).
+# Stop paging once two full pages in a row are all "Posted 30+ Days Ago".
 _WD_STOP_AT_30_PLUS = True
 
 _wd_last_call = 0.0
 _wd_start = None
 _wd_consecutive_failures = 0
+_wd_cooldowns_used = 0
 
 
 def _wd_over_budget() -> bool:
@@ -178,7 +181,7 @@ def _wd_request(session, method: str, url: str, **kwargs):
 
 def fetch_workday(handle: str, company_name: str, seniority_keywords: list = None,
                   seen_urls: set = None, prefilter=None) -> list:
-    global _wd_consecutive_failures
+    global _wd_consecutive_failures, _wd_cooldowns_used
 
     if '/' not in handle:
         print(f'    Workday handle must be "subdomain.wdN/board", got: {handle}')
@@ -190,10 +193,21 @@ def fetch_workday(handle: str, company_name: str, seniority_keywords: list = Non
         FETCH_ERRORS.append(f'{company_name}: skipped (Workday time budget used up)')
         return []
 
+    # Breaker: after several boards in a row fail on page 1, wait and probe
+    # again (a few times per run) before giving up on the rest.
     if _wd_consecutive_failures >= _WD_BREAKER_LIMIT:
-        print(f'    Skipping {company_name}: Workday appears to be blocking this runner')
-        FETCH_ERRORS.append(f'{company_name}: skipped (circuit breaker open)')
-        return []
+        remaining = _WD_BUDGET_SECONDS - (time.time() - (_wd_start or time.time()))
+        if _wd_cooldowns_used < _WD_MAX_COOLDOWNS and remaining > _WD_COOLDOWN_SECONDS + 120:
+            _wd_cooldowns_used += 1
+            print(f'    Workday is blocking this runner; cooling down {_WD_COOLDOWN_SECONDS}s '
+                  f'(cooldown {_wd_cooldowns_used}/{_WD_MAX_COOLDOWNS})')
+            time.sleep(_WD_COOLDOWN_SECONDS)
+            # One more failure after the cooldown trips the breaker again.
+            _wd_consecutive_failures = _WD_BREAKER_LIMIT - 1
+        else:
+            print(f'    Skipping {company_name}: Workday appears to be blocking this runner')
+            FETCH_ERRORS.append(f'{company_name}: skipped (circuit breaker open)')
+            return []
 
     tenant_domain, board = handle.split('/', 1)
     company_slug = tenant_domain.split('.')[0]
@@ -269,8 +283,6 @@ def fetch_workday(handle: str, company_name: str, seniority_keywords: list = Non
         FETCH_ERRORS.append(f'{company_name}: Workday listing PARTIAL ({len(listings)} of {first_total or 0})')
     _wd_consecutive_failures = 0
 
-    # With a prefilter, the full title filter decides; otherwise fall back to
-    # the simple seniority-keyword gate.
     if prefilter is not None:
         seniority_matches = list(listings)
     else:
