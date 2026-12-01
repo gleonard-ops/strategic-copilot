@@ -8,6 +8,21 @@ from filters import passes_title_filter, is_too_old
 from scorer import score_jobs
 
 
+def _order_companies(companies):
+    """Run every non-Workday board first, then the Workday boards, rotated by a
+    different amount each day so boards that run out of time get priority on a
+    later day instead of being skipped every day."""
+    def is_wd(c):
+        return str(c.get('ATS Type', '')).strip().lower() == 'workday'
+
+    workday = [c for c in companies if is_wd(c)]
+    others = [c for c in companies if not is_wd(c)]
+    if workday:
+        shift = (datetime.now(timezone.utc).toordinal() * 12) % len(workday)
+        workday = workday[shift:] + workday[:shift]
+    return others + workday
+
+
 def main():
     print(f'[{datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M")} UTC] Strategic Copilot starting')
 
@@ -24,7 +39,7 @@ def main():
     ensure_setup(client, sheets_id)
 
     print('Loading config from Google Sheets...')
-    companies = load_companies(client, sheets_id)
+    companies = _order_companies(load_companies(client, sheets_id))
     profile   = load_profile(client, sheets_id)
     seen_urls = read_seen_urls(client, sheets_id)
 
@@ -131,6 +146,7 @@ def main():
 
     # Fail the run (after the Sheet is saved) when many Workday boards had problems,
     # so a degraded run shows red in Actions instead of looking healthy.
+    # Raise the 8 if you'd rather only see red when things are really broken.
     if sum('Workday' in e for e in FETCH_ERRORS) > 8:
         sys.exit(1)
 
