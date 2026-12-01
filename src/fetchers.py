@@ -118,14 +118,23 @@ def fetch_gem(handle: str, company_name: str) -> list:
 # _wd_throttle, _wd_request, fetch_workday) and paste this block in its place.
 # ---------------------------------------------------------------------------
 
+# ---------------------------------------------------------------------------
+# WORKDAY PATCH v3  (replaces v2)
+# `import random` must already be at the top of the fetchers file.
+# Delete the whole v2 block (FETCH_ERRORS = [] ... end of fetch_workday)
+# and paste this block in its place.
+# New in v3: fetch_workday takes seen_urls and prefilter, and skips the
+# description request for jobs that are already seen or fail the title filter.
+# ---------------------------------------------------------------------------
+
 FETCH_ERRORS = []
 
-_WD_MIN_GAP = 3.0            # min seconds between ANY two Workday requests
-_WD_COMPANY_GAP = 4.0        # extra pause before each new tenant
-_WD_MAX_RETRIES = 4          # per request, on 429 / 5xx
-_WD_BUDGET_SECONDS = 20 * 60 # stop all Workday work this long after the first tenant starts
-_WD_BREAKER_LIMIT = 4        # consecutive tenants with zero listings -> skip the rest
-_WD_DETAIL_FAIL_LIMIT = 3    # consecutive detail failures -> stop detail fetches for tenant
+_WD_MIN_GAP = 3.0
+_WD_COMPANY_GAP = 4.0
+_WD_MAX_RETRIES = 4
+_WD_BUDGET_SECONDS = 20 * 60
+_WD_BREAKER_LIMIT = 4
+_WD_DETAIL_FAIL_LIMIT = 3
 
 _wd_last_call = 0.0
 _wd_start = None
@@ -149,7 +158,6 @@ def _wd_throttle(extra: float = 0.0):
 
 
 def _wd_request(session, method: str, url: str, **kwargs):
-    """Request with backoff; honors Retry-After; respects the time budget."""
     resp = None
     for attempt in range(_WD_MAX_RETRIES):
         if _wd_over_budget():
@@ -170,7 +178,8 @@ def _wd_request(session, method: str, url: str, **kwargs):
     raise RuntimeError(f'gave up after {_WD_MAX_RETRIES} attempts (last status {resp.status_code})')
 
 
-def fetch_workday(handle: str, company_name: str, seniority_keywords: list = None) -> list:
+def fetch_workday(handle: str, company_name: str, seniority_keywords: list = None,
+                  seen_urls: set = None, prefilter=None) -> list:
     global _wd_consecutive_failures
 
     if '/' not in handle:
@@ -241,7 +250,7 @@ def fetch_workday(handle: str, company_name: str, seniority_keywords: list = Non
         if offset >= first_total or offset >= 2000:
             break
 
-    print(f'    Workday scanned {len(listings)} of {first_total or 0} postings (Fetched below = seniority-title matches only)')
+    print(f'    Workday scanned {len(listings)} of {first_total or 0} postings')
 
     if failed and not listings:
         _wd_consecutive_failures += 1
@@ -251,28 +260,55 @@ def fetch_workday(handle: str, company_name: str, seniority_keywords: list = Non
         FETCH_ERRORS.append(f'{company_name}: Workday listing PARTIAL ({len(listings)} of {first_total or 0})')
     _wd_consecutive_failures = 0
 
-    filtered = [
+    seniority_matches = [
         p for p in listings
         if any(term in (p.get('title') or '').lower() for term in terms)
     ]
 
-    jobs = []
-    detail_failures = 0
-    skipped = 0
-    for i, posting in enumerate(filtered):
+    # Stage 2: build cheap stubs from the listing and drop anything already
+    # seen or failing the title filter BEFORE spending a request on its page.
+    candidates = []
+    already_seen = 0
+    prefiltered_out = 0
+    for posting in seniority_matches:
         ext_path = posting.get('externalPath', '')
         if not ext_path:
             continue
+        job_url = f'{base}/en-US/{board}{ext_path}'
+        if seen_urls and job_url in seen_urls:
+            already_seen += 1
+            continue
+        if prefilter is not None:
+            stub = {
+                'job_title':    posting.get('title', ''),
+                'company':      company_name,
+                'job_url':      job_url,
+                'description':  '',
+                'date_posted':  '',
+                'location_raw': posting.get('locationsText', ''),
+            }
+            if not prefilter(stub):
+                prefiltered_out += 1
+                continue
+        candidates.append((posting, ext_path, job_url))
+
+    print(f'    Seniority matches: {len(seniority_matches)} | already seen: {already_seen} | '
+          f'failed title filter: {prefiltered_out} | fetching details for: {len(candidates)}')
+
+    jobs = []
+    detail_failures = 0
+    skipped = 0
+    for i, (posting, ext_path, job_url) in enumerate(candidates):
         if detail_failures >= _WD_DETAIL_FAIL_LIMIT:
-            skipped += len(filtered) - i
+            skipped += len(candidates) - i
             break
         try:
             detail_resp = _wd_request(session, 'GET', f'{api}{ext_path}')
             info = detail_resp.json().get('jobPostingInfo', {})
             detail_failures = 0
         except Exception:
-            # No description = would be scored blind. Skip it so it is NOT
-            # recorded as scored and gets picked up again on a later run.
+            # No description = would be scored blind. Skip so it isn't marked
+            # scored and gets retried on a later run.
             detail_failures += 1
             skipped += 1
             continue
@@ -280,7 +316,7 @@ def fetch_workday(handle: str, company_name: str, seniority_keywords: list = Non
         jobs.append({
             'job_title':    info.get('title') or posting.get('title', ''),
             'company':      company_name,
-            'job_url':      f'{base}/en-US/{board}{ext_path}',
+            'job_url':      job_url,
             'description':  _strip_html(info.get('jobDescription', ''))[:8000],
             'date_posted':  (info.get('startDate') or '')[:10],
             'location_raw': posting.get('locationsText', ''),
@@ -291,7 +327,7 @@ def fetch_workday(handle: str, company_name: str, seniority_keywords: list = Non
         FETCH_ERRORS.append(f'{company_name}: {skipped} postings skipped (detail fetch failed)')
 
     return jobs
-
+                      
 def fetch_careerpuck(handle: str, company_name: str) -> list:
     url = f'https://api.careerpuck.com/v1/public/job-boards/{handle}'
     try:
