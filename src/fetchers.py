@@ -1,5 +1,6 @@
 import re
 import time
+import random
 import requests
 from datetime import datetime
 from urllib.parse import quote
@@ -110,39 +111,112 @@ def fetch_gem(handle: str, company_name: str) -> list:
     return jobs
 
 
+# ---------------------------------------------------------------------------
+# WORKDAY PATCH
+# 1. Add `import random` to the imports at the top of the fetchers file.
+# 2. Delete the existing fetch_workday() and paste everything below in its place.
+# FETCHERS dict stays the same.
+# ---------------------------------------------------------------------------
+
+# Errors collected during the run. main.py can print these at the end (see notes).
+FETCH_ERRORS = []
+
+_WD_MIN_GAP = 1.0          # min seconds between ANY two Workday requests
+_WD_COMPANY_GAP = 4.0      # extra pause before starting each new Workday tenant
+_WD_MAX_RETRIES = 5        # per request, on 429 / 5xx
+_WD_BREAKER_LIMIT = 4      # consecutive tenants failing on page 1 -> skip the rest
+_wd_last_call = 0.0
+_wd_consecutive_failures = 0
+
+
+def _wd_throttle(extra: float = 0.0):
+    """Keep a minimum gap between Workday requests, with a little jitter."""
+    global _wd_last_call
+    gap = _WD_MIN_GAP + extra + random.uniform(0, 0.5)
+    wait = gap - (time.time() - _wd_last_call)
+    if wait > 0:
+        time.sleep(wait)
+    _wd_last_call = time.time()
+
+
+def _wd_request(session, method: str, url: str, **kwargs):
+    """Request with exponential backoff; honors Retry-After on 429/5xx."""
+    resp = None
+    for attempt in range(_WD_MAX_RETRIES):
+        _wd_throttle()
+        resp = session.request(method, url, timeout=30, **kwargs)
+        if resp.status_code in (429, 500, 502, 503, 504):
+            try:
+                wait = float(resp.headers.get('Retry-After', ''))
+            except ValueError:
+                wait = min(5 * 2 ** attempt, 60)
+            wait = min(wait, 90) + random.uniform(0, 2)
+            print(f'    Workday {resp.status_code} (attempt {attempt + 1}/{_WD_MAX_RETRIES}), waiting {wait:.0f}s')
+            time.sleep(wait)
+            continue
+        resp.raise_for_status()
+        return resp
+    raise RuntimeError(f'gave up after {_WD_MAX_RETRIES} attempts (last status {resp.status_code})')
+
+
 def fetch_workday(handle: str, company_name: str, seniority_keywords: list = None) -> list:
+    global _wd_consecutive_failures
+
     if '/' not in handle:
         print(f'    Workday handle must be "subdomain.wdN/board", got: {handle}')
+        FETCH_ERRORS.append(f'{company_name}: bad Workday handle "{handle}"')
+        return []
+
+    # Circuit breaker: if several tenants in a row are blocked even after
+    # retries, the runner IP is almost certainly throttled. Stop burning time.
+    if _wd_consecutive_failures >= _WD_BREAKER_LIMIT:
+        print(f'    Skipping {company_name}: Workday appears to be blocking this runner')
+        FETCH_ERRORS.append(f'{company_name}: skipped (Workday blocking, circuit breaker open)')
         return []
 
     tenant_domain, board = handle.split('/', 1)
     company_slug = tenant_domain.split('.')[0]
     base = f'https://{tenant_domain}.myworkdayjobs.com'
-    api  = f'{base}/wday/cxs/{company_slug}/{board}'
+    api = f'{base}/wday/cxs/{company_slug}/{board}'
 
     _default = ['VP', 'Director', 'Head of', 'Vice President', 'Senior Director']
     terms = [t.lower() for t in (seniority_keywords or _default)]
 
-    # Workday's searchText OR-syntax is parsed inconsistently across tenants
-    # (some tenants return 0 results for a boolean query that others handle fine).
-    # Pull everything with an empty search and filter client-side instead —
-    # slower per-company but correct on every tenant.
+    session = requests.Session()  # keeps cookies across pages
+    session.headers.update({
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
+                      '(KHTML, like Gecko) Chrome/124.0 Safari/537.36',
+        'Accept': 'application/json',
+        'Accept-Language': 'en-US,en;q=0.9',
+        'Origin': base,
+        'Referer': f'{base}/en-US/{board}',
+    })
+
+    _wd_throttle(extra=_WD_COMPANY_GAP)
+
+    # Warm-up: load the public board page once so we carry normal session cookies.
+    try:
+        session.get(f'{base}/en-US/{board}', timeout=30,
+                    headers={'Accept': 'text/html,application/xhtml+xml'})
+    except Exception:
+        pass  # not fatal
+
     listings = []
     offset, limit = 0, 20
     first_total = None
-    session = requests.Session()  # keeps cookies across pages
+    failed = False
+
     while True:
         try:
-            resp = session.post(
-                f'{api}/jobs',
+            resp = _wd_request(
+                session, 'POST', f'{api}/jobs',
                 json={'limit': limit, 'offset': offset, 'searchText': '', 'appliedFacets': {}},
-                headers={'User-Agent': 'Mozilla/5.0', 'Content-Type': 'application/json'},
-                timeout=30,
+                headers={'Content-Type': 'application/json'},
             )
-            resp.raise_for_status()
             data = resp.json()
         except Exception as e:
             print(f'    Workday listing error for {company_name}: {e}')
+            failed = True
             break
 
         batch = data.get('jobPostings', [])
@@ -150,20 +224,24 @@ def fetch_workday(handle: str, company_name: str, seniority_keywords: list = Non
             break
 
         listings.extend(batch)
-        # Workday only reliably reports 'total' on the FIRST page. On large
-        # boards (confirmed on NVIDIA and Salesforce) later pages come back
-        # with total=0 while still returning real postings, which used to trip
-        # the exit check below after just 20 postings. Trust page 1's total.
+        # Workday only reliably reports 'total' on the FIRST page; trust it.
         if first_total is None:
             first_total = data.get('total', 0) or 0
         offset += limit
         if offset >= first_total or offset >= 2000:
             break
-        time.sleep(0.3)
 
     print(f'    Workday scanned {len(listings)} of {first_total or 0} postings (Fetched below = seniority-title matches only)')
 
-    # Client-side keyword filter on title (mirrors old searchText intent)
+    # Record failures so they can't pass silently as "no matching jobs".
+    if failed and not listings:
+        _wd_consecutive_failures += 1
+        FETCH_ERRORS.append(f'{company_name}: Workday listing failed on first page')
+        return []
+    if failed:
+        FETCH_ERRORS.append(f'{company_name}: Workday listing partial ({len(listings)} of {first_total or 0})')
+    _wd_consecutive_failures = 0
+
     filtered = [
         p for p in listings
         if any(term in (p.get('title') or '').lower() for term in terms)
@@ -175,12 +253,7 @@ def fetch_workday(handle: str, company_name: str, seniority_keywords: list = Non
         if not ext_path:
             continue
         try:
-            detail_resp = requests.get(
-                f'{api}{ext_path}',
-                headers={'User-Agent': 'Mozilla/5.0'},
-                timeout=30,
-            )
-            detail_resp.raise_for_status()
+            detail_resp = _wd_request(session, 'GET', f'{api}{ext_path}')
             info = detail_resp.json().get('jobPostingInfo', {})
         except Exception:
             info = {}
@@ -194,9 +267,21 @@ def fetch_workday(handle: str, company_name: str, seniority_keywords: list = Non
             'date_posted':  (info.get('startDate') or '')[:10],
             'location_raw': posting.get('locationsText', ''),
         })
-        time.sleep(0.2)
 
     return jobs
+
+
+# ---------------------------------------------------------------------------
+# main.py: surface the errors at the end of the run (add near the summary print)
+#
+#   from fetchers import FETCH_ERRORS     # adjust to your module name
+#   ...
+#   print(f'Companies with errors: {len(FETCH_ERRORS)}')
+#   for err in FETCH_ERRORS:
+#       print(f'  - {err}')
+#   if sum('Workday' in e for e in FETCH_ERRORS) > 5:
+#       sys.exit(1)   # turns the Actions run red so it can't pass as healthy
+# ---------------------------------------------------------------------------
 
 def fetch_careerpuck(handle: str, company_name: str) -> list:
     url = f'https://api.careerpuck.com/v1/public/job-boards/{handle}'
