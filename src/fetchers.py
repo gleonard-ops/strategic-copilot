@@ -260,10 +260,13 @@ def fetch_workday(handle: str, company_name: str, seniority_keywords: list = Non
         FETCH_ERRORS.append(f'{company_name}: Workday listing PARTIAL ({len(listings)} of {first_total or 0})')
     _wd_consecutive_failures = 0
 
-    seniority_matches = [
-        p for p in listings
-        if any(term in (p.get('title') or '').lower() for term in terms)
-    ]
+     if prefilter is not None:
+        seniority_matches = list(listings)  # the full title filter runs below
+    else:
+        seniority_matches = [
+            p for p in listings
+            if any(term in (p.get('title') or '').lower() for term in terms)
+        ]
 
     # Stage 2: build cheap stubs from the listing and drop anything already
     # seen or failing the title filter BEFORE spending a request on its page.
