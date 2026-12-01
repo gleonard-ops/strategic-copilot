@@ -260,7 +260,7 @@ def fetch_workday(handle: str, company_name: str, seniority_keywords: list = Non
         FETCH_ERRORS.append(f'{company_name}: Workday listing PARTIAL ({len(listings)} of {first_total or 0})')
     _wd_consecutive_failures = 0
 
-     if prefilter is not None:
+    if prefilter is not None:
         seniority_matches = list(listings)  # the full title filter runs below
     else:
         seniority_matches = [
