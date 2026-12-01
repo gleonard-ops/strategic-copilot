@@ -745,6 +745,11 @@ def _location_ok(
     raw = loc.strip()
     lower = raw.lower()
 
+        # Workday multi-location postings only say "2 Locations" / "Multiple Locations".
+    # That's missing data, not a non-US signal, so fail open like an empty location.
+    if re.fullmatch(r'(\d+|multiple|several)\s+locations?', lower):
+        return True
+        
     mode = (
         mode or 'us only'
     ).strip().lower()
