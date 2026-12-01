@@ -3,7 +3,7 @@ import sys
 from datetime import datetime, timezone
 
 from sheets import get_client, ensure_setup, read_seen_urls, append_scored_urls, append_results, load_companies, load_profile
-from fetchers import FETCHERS
+from fetchers import FETCHERS, FETCH_ERRORS
 from filters import passes_title_filter, is_too_old
 from scorer import score_jobs
 
@@ -63,7 +63,18 @@ def main():
         print(f'\n{name} ({ats}/{handle})')
         if ats == 'workday':
             seniority = _parse_list(co_profile.get('seniority_keywords', ''))
-            jobs = fetch_fn(handle, name, seniority_keywords=seniority or None)
+
+            # Title/location pre-check run on the Workday listing, before the
+            # per-job description request. Fails OPEN: if the filter errors on
+            # a description-less stub, the job is kept rather than dropped.
+            def prefilter(stub, _p=co_profile):
+                try:
+                    return passes_title_filter(stub, _p)
+                except Exception:
+                    return True
+
+            jobs = fetch_fn(handle, name, seniority_keywords=seniority or None,
+                            seen_urls=seen_urls, prefilter=prefilter)
         else:
             jobs = fetch_fn(handle, name)
         total_fetched += len(jobs)
@@ -100,7 +111,13 @@ def main():
     print(f'New (unscored):  {total_new}')
     print(f'Scored:          {total_scored}')
     print(f'Qualifying:      {len(qualifying)}')
+    print(f'Fetch problems:  {len(FETCH_ERRORS)}')
     print(f'{"="*40}')
+
+    if FETCH_ERRORS:
+        print('\nCompanies with fetch problems:')
+        for err in FETCH_ERRORS:
+            print(f'  - {err}')
 
     print('\nWriting to Google Sheets...')
     if new_urls:
@@ -111,6 +128,11 @@ def main():
         print(f'  Wrote {len(qualifying)} jobs to Opportunities CRM tab')
 
     print(f'\n[{datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M")} UTC] Done')
+
+    # Fail the run (after the Sheet is saved) when many Workday boards had problems,
+    # so a degraded run shows red in Actions instead of looking healthy.
+    if sum('Workday' in e for e in FETCH_ERRORS) > 8:
+        sys.exit(1)
 
 
 if __name__ == '__main__':
