@@ -2,13 +2,16 @@ name: Strategic Copilot Daily Scan
 
 on:
   schedule:
-    - cron: '23 11 * * 1-5'  # 11:23 AM UTC (7:23 AM Eastern), Monday–Friday
-  workflow_dispatch:          # Manual trigger via GitHub Actions tab comment
+    - cron: '23 11 * * 1-5'   # 11:23 UTC (4:23 AM Denver in winter): all non-Workday boards
+    - cron: '23 15 * * 1-5'   # 15:23 UTC (8:23 AM Denver in winter): Workday boards, on the home laptop
+  workflow_dispatch:           # Manual trigger: runs BOTH jobs
 
 jobs:
-  scan:
+  scan-main:
+    # Everything except Workday, on GitHub's servers.
+    if: github.event_name == 'workflow_dispatch' || github.event.schedule == '23 11 * * 1-5'
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 30
 
     steps:
       - name: Checkout code
@@ -23,9 +26,38 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
 
-      - name: Run scan
+      - name: Run scan (all boards except Workday)
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           GOOGLE_SHEETS_ID: ${{ secrets.GOOGLE_SHEETS_ID }}
           GOOGLE_CREDENTIALS: ${{ secrets.GOOGLE_CREDENTIALS }}
+          SCAN_MODE: no_workday
+        run: python src/main.py
+
+  scan-workday:
+    # Workday boards only, on the self-hosted runner (the Surface laptop),
+    # so requests come from a home IP instead of GitHub's throttled ones.
+    # The laptop must be on, awake and online when this job starts.
+    if: github.event_name == 'workflow_dispatch' || github.event.schedule == '23 15 * * 1-5'
+    runs-on: [self-hosted, windows]
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run scan (Workday boards only)
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GOOGLE_SHEETS_ID: ${{ secrets.GOOGLE_SHEETS_ID }}
+          GOOGLE_CREDENTIALS: ${{ secrets.GOOGLE_CREDENTIALS }}
+          SCAN_MODE: workday_only
         run: python src/main.py
