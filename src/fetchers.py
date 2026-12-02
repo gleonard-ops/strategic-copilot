@@ -124,10 +124,10 @@ def fetch_gem(handle: str, company_name: str) -> list:
 
 FETCH_ERRORS = []
 
-_WD_MIN_GAP = 3.0
+_WD_MIN_GAP = 1.5
 _WD_COMPANY_GAP = 4.0
 _WD_MAX_RETRIES = 4
-_WD_BUDGET_SECONDS = 30 * 60
+_WD_BUDGET_SECONDS = 45 * 60
 _WD_BREAKER_LIMIT = 4         # consecutive boards failing on page 1 -> cool down
 _WD_COOLDOWN_SECONDS = 240    # how long to wait before probing again
 _WD_MAX_COOLDOWNS = 3         # per run
