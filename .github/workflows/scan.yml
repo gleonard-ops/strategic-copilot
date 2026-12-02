@@ -38,6 +38,7 @@ jobs:
     # Workday boards only, on the self-hosted runner (the Surface laptop),
     # so requests come from a home IP instead of GitHub's throttled ones.
     # The laptop must be on, awake and online when this job starts.
+    # Uses the Python installed on the laptop (for all users).
     if: github.event_name == 'workflow_dispatch' || github.event.schedule == '23 15 * * 1-5'
     runs-on: [self-hosted, windows]
     timeout-minutes: 60
@@ -46,18 +47,19 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-
-      - name: Install dependencies
-        run: pip install -r requirements.txt
+      - name: Create virtual environment and install dependencies
+        shell: powershell
+        run: |
+          python --version
+          python -m venv .venv
+          .\.venv\Scripts\python.exe -m pip install --upgrade pip
+          .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 
       - name: Run scan (Workday boards only)
+        shell: powershell
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           GOOGLE_SHEETS_ID: ${{ secrets.GOOGLE_SHEETS_ID }}
           GOOGLE_CREDENTIALS: ${{ secrets.GOOGLE_CREDENTIALS }}
           SCAN_MODE: workday_only
-        run: python src/main.py
+        run: .\.venv\Scripts\python.exe src/main.py
