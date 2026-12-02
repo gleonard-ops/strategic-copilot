@@ -3,7 +3,7 @@ name: Strategic Copilot Daily Scan
 on:
   schedule:
     - cron: '23 11 * * 1-5'   # 11:23 UTC (4:23 AM Denver in winter): all non-Workday boards
-    - cron: '23 15 * * 1-5'   # 15:23 UTC (8:23 AM Denver in winter): Workday boards, on the home laptop
+    - cron: '3 17 * * 1-5'    # 17:03 UTC (10:03 AM Denver in winter): Workday boards, on the home laptop
   workflow_dispatch:           # Manual trigger: runs BOTH jobs
 
 jobs:
@@ -39,7 +39,7 @@ jobs:
     # so requests come from a home IP instead of GitHub's throttled ones.
     # The laptop must be on, awake and online when this job starts.
     # Uses the Python installed on the laptop (for all users).
-    if: github.event_name == 'workflow_dispatch' || github.event.schedule == '23 15 * * 1-5'
+    if: github.event_name == 'workflow_dispatch' || github.event.schedule == '3 17 * * 1-5'
     runs-on: [self-hosted, windows]
     timeout-minutes: 60
 
