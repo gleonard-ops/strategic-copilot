@@ -238,6 +238,7 @@ def fetch_workday(handle: str, company_name: str, seniority_keywords: list = Non
     offset, limit = 0, 20
     first_total = None
     failed = False
+    permanent_error = False
     stopped_early = False
     old_pages_in_row = 0
 
@@ -249,7 +250,7 @@ def fetch_workday(handle: str, company_name: str, seniority_keywords: list = Non
                 headers={'Content-Type': 'application/json'},
             )
             data = resp.json()
-        except Exception as e:
+            except Exception as e:
             print(f'    Workday listing error for {company_name}: {e}')
             failed = True
             break
@@ -276,7 +277,8 @@ def fetch_workday(handle: str, company_name: str, seniority_keywords: list = Non
     print(f'    Workday scanned {len(listings)} of {first_total or 0} postings{note}')
 
     if failed and not listings:
-        _wd_consecutive_failures += 1
+        if not permanent_error:
+            _wd_consecutive_failures += 1
         FETCH_ERRORS.append(f'{company_name}: Workday listing failed on first page')
         return []
     if failed:
