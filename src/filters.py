@@ -370,6 +370,20 @@ _ADDITIONAL_TARGET_ALIASES = [
 
     'value consulting',
     'strategy consulting',
+    'global account',
+    'key account',
+    'major account',
+    'enterprise account',
+    'client services',
+    'client solutions',
+    'client leadership',
+    'account leadership',
+    'account growth',
+    'relationship management',
+    'global accounts',
+    'key accounts',
+    'major accounts',
+    'enterprise accounts',
 ]
 
 
@@ -1314,12 +1328,12 @@ def passes_title_filter(
 
 def is_too_old(
     job: Dict[str, Any],
-    days: int = 45
+    days: int = 60
 ) -> bool:
     """
     Executive jobs often remain open longer than standard IC roles.
 
-    Default age cutoff is therefore 45 days rather than 30.
+    Default age cutoff is therefore 60 days rather than 30.
 
     Missing or malformed dates fail open so a strong role is not silently
     discarded because the ATS supplied poor metadata.
