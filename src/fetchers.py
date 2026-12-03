@@ -250,7 +250,7 @@ def fetch_workday(handle: str, company_name: str, seniority_keywords: list = Non
                 headers={'Content-Type': 'application/json'},
             )
             data = resp.json()
-            except Exception as e:
+        except Exception as e:
             print(f'    Workday listing error for {company_name}: {e}')
             failed = True
             break
