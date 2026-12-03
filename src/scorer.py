@@ -21,6 +21,7 @@ Job Title: {job['job_title']}
 Company: {job['company']}
 Job URL: {job['job_url']}
 Date Posted: {job['date_posted']}
+Location: {job.get('location_raw', '')}
 
 Job Description:
 {job['description']}
@@ -53,6 +54,14 @@ ABSTRACT FIT FLAG — answer YES or NO only:
 YES: Role is at the candidate's target seniority level AND mandate maps directly to their core function and strengths as described in their profile above AND their background directly applies.
 NO: Anything else — adjacent function, below target level, or mixed signals.
 
+LOCATION ELIGIBILITY (candidate lives in Colorado and needs a role he can do from there):
+REMOTE_US: remote and open to anywhere in the US
+COLORADO_OK: office or hybrid role located in Colorado, or the posting explicitly allows Colorado
+REMOTE_STATE_LIMITED: remote but restricted to specific states that do not include Colorado
+OFFICE_OR_HYBRID: requires being in an office or hybrid outside Colorado
+UNCLEAR: location or remote policy not stated (for example "2 Locations")
+Use both the Location line and the description text.
+
 COMPENSATION:
 {comp_line}
 Read the job description carefully for any stated salary, base pay, or OTE figures before deciding.
@@ -67,6 +76,7 @@ Output ONLY this JSON, nothing else, with real values substituted for every fiel
   "abstract_fit_flag": "<YES or NO>",
   "scope_flag": "<MATCH, BELOW, or UNCLEAR>",
   "comp_signal": "<IN_RANGE, BELOW_RANGE, or NOT_LISTED>",
+  "location_eligibility": "<REMOTE_US, COLORADO_OK, REMOTE_STATE_LIMITED, OFFICE_OR_HYBRID, or UNCLEAR>",
   "inferred_corporate_bottleneck": "one sentence: what business pain is this role solving",
   "strategic_alignment_thesis": "two sentences: why candidate is or is not a strong fit"
 }}"""
@@ -83,6 +93,14 @@ def _parse(text: str, job_url: str) -> dict:
     fit_flag  = 'YES' if (p.get('abstract_fit_flag') or '').upper() == 'YES' else 'NO'
     raw_comp  = (p.get('comp_signal') or '').upper()
     comp      = 'IN_RANGE' if raw_comp == 'IN_RANGE' else ('BELOW_RANGE' if raw_comp == 'BELOW_RANGE' else 'NOT_LISTED')
+    loc_elig = (p.get('location_eligibility') or '').upper()
+    if loc_elig not in ('REMOTE_US', 'COLORADO_OK', 'REMOTE_STATE_LIMITED', 'OFFICE_OR_HYBRID'):
+        loc_elig = 'UNCLEAR'
+    if fit_flag == 'YES' and loc_elig in ('REMOTE_STATE_LIMITED', 'OFFICE_OR_HYBRID'):
+        fit_flag = 'NO'
+    thesis = p.get('strategic_alignment_thesis', '')
+    if loc_elig not in ('REMOTE_US', 'COLORADO_OK'):
+        thesis = f'[Location: {loc_elig}] ' + thesis
 
     return {
         'Job Title':            p.get('job_title', ''),
@@ -95,7 +113,7 @@ def _parse(text: str, job_url: str) -> dict:
         'Scope Flag':           p.get('scope_flag', ''),
         'Comp Signal':          comp,
         'Corporate Bottleneck': p.get('inferred_corporate_bottleneck', ''),
-        'Strategic Thesis':     p.get('strategic_alignment_thesis', ''),
+        'Strategic Thesis':     thesis,
         'Status':               'New',
     }
 
